@@ -130,7 +130,7 @@ const titleFont = px => Math.round(px * TITLE_FONT_SCALE) + 'px ' + TITLE_FONT;
 // Canvas text alone doesn't make the browser download a web font, so ask for both up front.
 // Until they arrive (or if the files are missing) the text falls back to Courier New.
 if (document.fonts) for (const f of ['16px "Foul Fiend"', '16px "Swinging Wake"']) document.fonts.load(f).catch(() => {});
-const VERSION = '1.1.2';               // shown in the lower right of the title page
+const VERSION = '1.2.0';               // shown in the lower right of the title page
 const W = 800, H = 500, VH = 440;   // logical drawing size; the canvas is scaled to fit the window
 let SCALE = 1;
 const MIN_W = 640;                    // smallest game width (640x400 drawing area + text = about 640x480)
@@ -583,6 +583,10 @@ const LOOT = ['herb', 'herb', 'mending', 'mending', 'torch', 'lantern', 'vigor',
 const LOOT_CHANCE = 0.35;
 const PACK_MAX = 8;
 // Monsters on deeper levels have more health (about +28% per level, so level 5 is roughly double level 1).
+// Skill level: 0 Easy, 1 Normal, 2 Hard. It scales how many monsters there are and their health and blows.
+const SKILLS = ['EASY', 'NORMAL', 'HARD'], SKILL_MULT = [0.8, 1.1, 1.4];
+const skillName = () => SKILLS[G.skill == null ? 1 : G.skill];
+const skillMult = () => SKILL_MULT[G.skill == null ? 1 : G.skill];
 const hpScale = n => 1 + (n - 1) * 0.28;
 const aName = it => (/^[AEIOU]/.test(it.name) ? 'AN ' : 'A ') + it.name;   // "AN OIL LANTERN"
 function makeItem(kind, extra) { return Object.assign({ kind }, ITEMS[kind], extra || {}); }
@@ -682,8 +686,8 @@ function buildLevel(n) {
     const c = free(2); if (!c) continue;
     L.items.push({ x: c.x, y: c.y, it: makeItem(pick(FILLER)) });
   }
-  const addMon = (k, c) => { const hp = Math.round(MON[k].hp * hpScale(n)); L.mons.push({ k, ...MON[k], hp, maxHp: hp, x: c.x, y: c.y, nextMove: 0, nextAtk: 0, hurt: 0, ph: Math.random() * 6 }); };
-  for (const k in def.mons) for (let i = 0; i < def.mons[k]; i++) { const c = free(8); if (c) addMon(k, c); }
+  const addMon = (k, c) => { const hp = Math.round(MON[k].hp * hpScale(n) * skillMult()); L.mons.push({ k, ...MON[k], hp, maxHp: hp, x: c.x, y: c.y, nextMove: 0, nextAtk: 0, hurt: 0, ph: Math.random() * 6 }); };
+  for (const k in def.mons) for (let i = 0; i < Math.max(1, Math.round(def.mons[k] * skillMult())); i++) { const c = free(8); if (c) addMon(k, c); }
   if (def.boss) addMon(def.boss, { x: fx, y: fy });
   for (const [k, c] of showcase) { addMon(k, c); L.mons[L.mons.length - 1].dormant = true; }
   for (const m of L.mons) if (m.k !== 'king' && RNG() < LOOT_CHANCE) m.carry = makeItem(pick(LOOT));
@@ -698,12 +702,13 @@ const itemsAt = (x, y) => G.L.items.filter(o => o.x === x && o.y === y);
 // ---------- state ----------
 let G;
 let lastSeed = null;
+let titleSeed = null;   // title screen: seed typed, now waiting for the skill level
 // Starts a fresh game on `seed`: a new G with full health, a torch and a map in the pack and a dagger on
 // the floor at your feet, then the opening messages.
-function newGame(seed) {
+function newGame(seed, skill) {
   stopMusic(); musicState = null;
   lastSeed = seed;
-  G = { seed, fatigue: 0, strain: 0, lastMove: 0, nextWarn: 0, state: 'play', lvl: 1, hp: 100, maxhp: 100, hands: [null, null], pack: [makeItem('torch'), makeItem('map')],
+  G = { seed, skill: skill == null ? 1 : skill, fatigue: 0, strain: 0, lastMove: 0, nextWarn: 0, state: 'play', lvl: 1, hp: 100, maxhp: 100, hands: [null, null], pack: [makeItem('torch'), makeItem('map')],
         light: null, view: 'main', lastHurt: 0, lastStruck: 0, atkReady: [0, 0], flash: 0, swing: null, strike: null,
         nextBeat: 0, beatT: 0, nextSound: 0, last: '', kills: 0, xp: 0, lastRank: 0, playMs: 0, levels: {} };
   enterLevel(1);
@@ -712,7 +717,7 @@ function newGame(seed) {
   msg('YOU DESCEND INTO THE CRYPTS OF VAEL.');
   msg('SOMEWHERE BELOW, THE HOLLOW KING GUARDS THE EMBER CROWN.');
   msg('TRY: PULL LEFT TORCH, USE LEFT, GET RIGHT DAGGER');
-  msg('MAZE SEED: ' + seed + '   (ENTER THIS SEED TO PLAY THE SAME MAZE)');
+  msg('MAZE SEED: ' + seed + '  SKILL: ' + SKILLS[G.skill] + '   (ENTER THIS SEED TO PLAY THE SAME MAZE)');
   if (seed === 0) msg('TEST MAZE: ONE OF EVERY MONSTER SLEEPS ALONG THE PATH AHEAD. STRIKE ONE TO WAKE IT.');
 }
 // Moves you onto depth n (building it the first time), standing at the up-ladder, or at the down-ladder
@@ -764,6 +769,7 @@ function loadGame() {
   let d; try { d = JSON.parse(raw, typedReviver); } catch (e) { msg('THE SAVED GAME IS CORRUPT.'); return false; }
   stopMusic(); musicState = null;
   G = d;
+  if (G.skill == null) G.skill = 1;   // saves from before skill levels
   G.L = G.levels[G.lvl];
   G.pdist = bfs(G.L, G.p.x, G.p.y);
   const now = gameNow();           // rebuild timing afresh so nothing is stuck in the past
@@ -844,7 +850,7 @@ function exec(line) {
   }
   // Waiting for an answer to "start over in a new maze?"
   if (G.pending) {
-    if ('YES'.startsWith(t[0])) { const sd = G.pending.seed; G.pending = null; newGame(sd); }
+    if ('YES'.startsWith(t[0])) { const sd = G.pending.seed; G.pending = null; newGame(sd, G.skill); }
     else if ('NO'.startsWith(t[0])) { G.pending = null; msg('YOU STAY WHERE YOU ARE.'); }
     else msg('START OVER IN MAZE ' + G.pending.seed + '? ANSWER Y OR N.');
     return;
@@ -1379,7 +1385,7 @@ function monsterAttack(m) {
   G.strike = { t: now, rel, k: m.k, res: 'hit', dir: Math.random() < 0.5 ? 1 : -1 };
   if (Math.random() > m.hit) { G.strike.res = 'miss'; msg('THE ' + m.name + ' LUNGES' + where + ' AND MISSES.'); return; }
   if (Math.random() < evasion()) { G.strike.res = 'miss'; msg('YOU DEFTLY DODGE THE ' + m.name + where + '.'); return; }
-  let d = rnd(m.dmg[0], m.dmg[1]);
+  let d = Math.max(1, Math.round(rnd(m.dmg[0], m.dmg[1]) * skillMult()));
   const block = Math.max(...G.hands.map(it => it && it.type === 'shield' ? it.block : 0));
   if (block && rel === 0) { d = Math.max(1, Math.round(d * (1 - block))); G.strike.res = 'block'; }
   G.hp -= d; G.lastHurt = G.lastStruck = gameNow(); G.flash = G.lastHurt + 160; SFX.hurt();
@@ -2100,7 +2106,7 @@ function renderEnd() {
   ctx.fillText(won ? 'THE EMBER CROWN IS YOURS' : (G.cause || ''), CX, CY - 20);
   ctx.font = gameFont(15); ctx.fillStyle = col(0.85);
   ctx.fillText(['TIME ' + fmtTime(G.playMs || 0), 'FOES SLAIN ' + G.kills, 'DEEPEST DEPTH ' + deepestDepth(),
-                'RANK ' + xpRank(), 'SEED ' + G.seed].join(HELP_SEP), CX, CY + 14);
+                'RANK ' + xpRank(), 'SEED ' + G.seed, skillName()].join(HELP_SEP), CX, CY + 14);
   let rec = '';
   if (won) {
     if (r.unrecorded) rec = 'TIME NOT RECORDED: ' + r.unrecorded;
@@ -2170,7 +2176,6 @@ function renderHelp() {
   ctx.font = gameFont(14); ctx.fillStyle = col(0.7);
   fillPiped('L|R = LEFT OR RIGHT HAND.  WORDS MAY BE SHORTENED (M = MOVE).  ENTER REPEATS YOUR LAST COMMAND.', 40, 364, 14);
   ctx.fillText('EVERY STEP TIRES YOU, AND HURRYING TIRES YOU MORE.  STAND STILL TO GET YOUR BREATH BACK.', 40, 386);
-  ctx.fillStyle = col(0.55); ctx.fillText('TYPE LOOK OR PRESS ESC TO RETURN', 40, 418);
 }
 function renderPack() {
   ctx.fillStyle = col(1); ctx.textAlign = 'left'; ctx.font = gameFont(20);
@@ -2187,8 +2192,7 @@ function renderPack() {
   ctx.fillStyle = col(0.6);
   ctx.fillText('LIGHT: ' + (G.light ? G.light.name + ' (' + Math.ceil(G.light.rem) + 's)' : 'NONE'), 60, 334);
   ctx.fillText('FACING ' + DIRN[G.p.dir] + '   DEPTH ' + G.lvl + '   FOES SLAIN ' + G.kills, 60, 362);
-  ctx.fillText('RANK ' + xpRank() + ' (XP ' + G.xp + ')   DMG +' + strikeBonus() + '   DODGE ' + Math.round(evasion() * 100) + '%   SEED ' + G.seed, 60, 390);
-  ctx.fillText('TYPE LOOK TO RETURN', 60, 418);
+  ctx.fillText('RANK ' + xpRank() + ' (XP ' + G.xp + ')   DMG +' + strikeBonus() + '   DODGE ' + Math.round(evasion() * 100) + '%   SEED ' + G.seed + '   ' + skillName(), 60, 390);
 }
 // The heart on the status bar, drawn from the classic heart-curve formula; it swells with each beat.
 function heart(x, y, s, a) {
@@ -2214,7 +2218,7 @@ function renderStatus(now) {
   ctx.fillText(Math.max(0, G.hp) + '/' + G.maxhp, CX - 22, VH + 28);
   ctx.fillStyle = col(0.55); ctx.font = gameFont(13);
   ctx.fillText('DEPTH ' + G.lvl + (G.fatigue >= 8 ? '  EXHAUSTED' : G.fatigue >= 4 ? '  WINDED' : ''), CX - 22, VH + 46);
-  ctx.textAlign = 'right'; ctx.fillText('SEED ' + G.seed, W - 14, VH + 14);
+  ctx.textAlign = 'right'; ctx.fillText(skillName() + '   SEED ' + G.seed, W - 14, VH + 14);
   ctx.textAlign = 'left'; ctx.fillStyle = col(0.7, RGB.item);
   ctx.fillText('RANK ' + xpRank() + '   XP ' + G.xp, 14, VH + 14);
 }
@@ -2282,6 +2286,22 @@ function renderTitle(now) {
   ctx.fillText('A VECTOR DUNGEON CRAWL', CX, 130);
   ctx.font = titleFont(11); ctx.fillStyle = col(0.55);
   ctx.fillText('BY STEVE NORTON AND CLAUDE AI', CX, 151);
+  if (titleSeed !== null) {
+    ctx.font = titleFont(18); ctx.fillStyle = col(0.9, RGB.item);
+    ctx.fillText('MAZE SEED ' + titleSeed, CX, 196);
+    ctx.fillStyle = col(0.85); ctx.font = titleFont(15);
+    ctx.fillText('CHOOSE A SKILL LEVEL:  EASY,  NORMAL  OR  HARD', CX, 232);
+    ctx.fillStyle = col(0.55);
+    ctx.fillText('(BLANK = NORMAL)', CX, 256);
+    const hero = HERO(now);
+    drawPolys(hero.P, CX, 455, 84, 0.9, true);
+    drawPolys(hero.Y, CX, 455, 84, 1, true, RGB.item);
+    ctx.font = titleFont(18); ctx.fillStyle = col(0.5 + 0.5 * Math.sin(now / 300));
+    ctx.fillText('PRESS ENTER TO BEGIN', CX, 488);
+    ctx.textAlign = 'right'; ctx.font = titleFont(16); ctx.fillStyle = col(0.5);
+    ctx.fillText('V' + VERSION, W - 10, H - 10);
+    return;
+  }
   // instructions, top down: the saved-game line (only when there is one), then how to pick a maze
   let y = 186;
   ctx.font = titleFont(15);
@@ -2382,8 +2402,13 @@ cmd.addEventListener('keydown', e => {
       e.preventDefault();
       const txt = cmd.value.trim().toUpperCase();
       cmd.value = '';
+      if (titleSeed !== null) {                                  // answering the skill prompt
+        const k = txt === '' ? 1 : SKILLS.findIndex(n => n.startsWith(txt));
+        if (k >= 0) { const sd = titleSeed; titleSeed = null; newGame(sd, k); cmd.placeholder = ''; }
+        return;
+      }
       if (txt === 'LOAD') { if (!loadGame()) { G = null; } }   // stay on title if no save
-      else { newGame(parseSeed(txt)); cmd.placeholder = ''; }
+      else { titleSeed = parseSeed(txt); cmd.placeholder = 'EASY, NORMAL OR HARD'; }
     }
     return;
   }
@@ -2393,10 +2418,11 @@ cmd.addEventListener('keydown', e => {
     if (G.state !== 'play') {
       // Game over: only a deliberate RESTART leaves this screen, so stray Enter presses are ignored.
       cmd.value = '';
-      if (v.toUpperCase() === 'RESTART' || v.toUpperCase() === 'QUIT') { stopMusic(); G = null; cmd.placeholder = 'SEED (BLANK = RANDOM)'; }
+      if (v.toUpperCase() === 'RESTART' || v.toUpperCase() === 'QUIT') { stopMusic(); G = null; titleSeed = null; cmd.placeholder = 'SEED (BLANK = RANDOM)'; }
       else if (v) msg('THE GAME IS OVER. TYPE RESTART TO RETURN TO THE TITLE.');
       return;
     }
+    if (!v && (G.view === 'pack' || G.view === 'help')) { G.view = 'main'; return; }   // bare Enter closes these screens
     if (!v) v = G.last; else G.last = v;
     cmd.value = '';
     if (v) exec(v);
