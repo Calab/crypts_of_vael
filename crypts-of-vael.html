@@ -130,8 +130,27 @@ const titleFont = px => Math.round(px * TITLE_FONT_SCALE) + 'px ' + TITLE_FONT;
 // Canvas text alone doesn't make the browser download a web font, so ask for both up front.
 // Until they arrive (or if the files are missing) the text falls back to Courier New.
 if (document.fonts) for (const f of ['16px "Foul Fiend"', '16px "Swinging Wake"']) document.fonts.load(f).catch(() => {});
-const VERSION = '1.2.0';               // shown in the lower right of the title page
+const VERSION = '1.3.0';               // shown in the lower right of the title page
 const W = 800, H = 500, VH = 440;   // logical drawing size; the canvas is scaled to fit the window
+
+// ---------- visitor counting ----------
+// GoatCounter (goatcounter.com, no cookies) counts page visits, and countStart() counts games begun.
+// GOATCOUNTER is the site code (the "xyz" in xyz.goatcounter.com); if it is blank nothing is sent.
+// Copies opened from a file or from localhost are not counted.
+const GOATCOUNTER = 'csd';
+if (GOATCOUNTER) {
+  const s = document.createElement('script');
+  s.async = true; s.src = 'https://gc.zgo.at/count.js';
+  s.dataset.goatcounter = 'https://' + GOATCOUNTER + '.goatcounter.com/count';
+  document.head.appendChild(s);
+}
+// no_session makes every game count, not just the first one from each visitor. If the script is
+// blocked or hasn't arrived, the game carries on uncounted.
+function countStart(level) {
+  if (window.goatcounter && window.goatcounter.count) {
+    window.goatcounter.count({ path: 'vael-start-' + level.toLowerCase(), title: 'Game started: ' + level, event: true, no_session: true });
+  }
+}
 let SCALE = 1;
 const MIN_W = 640;                    // smallest game width (640x400 drawing area + text = about 640x480)
 // Sizes the canvas and the text below it to fill the window while keeping the 800:500 shape. All drawing
@@ -578,15 +597,22 @@ const LEVELS = [
 ];
 // Extra random items scattered on every level (count = 4 + level number).
 const FILLER = ['herb', 'herb', 'herb', 'torch', 'torch', 'mending', 'lantern', 'buckler', 'axe', 'dagger'];
-// Things a monster may be carrying (about 1 in 3 monsters carries one; dropped when it dies).
+// Things a monster may be carrying (how often depends on the skill level; dropped when it dies).
 const LOOT = ['herb', 'herb', 'mending', 'mending', 'torch', 'lantern', 'vigor', 'dagger', 'axe', 'sword', 'buckler'];
-const LOOT_CHANCE = 0.35;
 const PACK_MAX = 8;
 // Monsters on deeper levels have more health (about +28% per level, so level 5 is roughly double level 1).
-// Skill level: 0 Easy, 1 Normal, 2 Hard. It scales how many monsters there are and their health and blows.
-const SKILLS = ['EASY', 'NORMAL', 'HARD'], SKILL_MULT = [0.8, 1.1, 1.4];
-const skillName = () => SKILLS[G.skill == null ? 1 : G.skill];
-const skillMult = () => SKILL_MULT[G.skill == null ? 1 : G.skill];
+// Skill level: 0 Easy, 1 Normal, 2 Hard. Each one sets:
+//   count, hp, dmg  multipliers on the number of monsters, their health and their blows
+//   regen           milliseconds of rest needed to win back 1 health
+//   gain            maximum health gained per kill
+//   loot            chance that a monster is carrying something
+const SKILLS = [
+  { name: 'EASY',   count: 0.8, hp: 0.8,  dmg: 0.8,  regen: 1200, gain: 4, loot: 0.35 },
+  { name: 'NORMAL', count: 1.3, hp: 1.35, dmg: 1.45, regen: 1800, gain: 3, loot: 0.3 },
+  { name: 'HARD',   count: 1.6, hp: 1.7,  dmg: 2.0,  regen: 3000, gain: 2, loot: 0.2 },
+];
+const skill = () => SKILLS[G.skill == null ? 1 : G.skill];
+const skillName = () => skill().name;
 const hpScale = n => 1 + (n - 1) * 0.28;
 const aName = it => (/^[AEIOU]/.test(it.name) ? 'AN ' : 'A ') + it.name;   // "AN OIL LANTERN"
 function makeItem(kind, extra) { return Object.assign({ kind }, ITEMS[kind], extra || {}); }
@@ -646,7 +672,7 @@ function makeLevel(n) {
 // Lays out one level: carves the maze, puts the up-ladder at the entrance (1, 1) and the down-ladder on
 // the cell farthest from it, then scatters the level's items (at least 3 steps from the entrance), extra
 // random items (at least 2) and monsters (at least 8, so none start right on top of you). `used` stops
-// two things being placed in the same cell. About a third of the monsters are given an item to carry.
+// two things being placed in the same cell. Some of the monsters are given an item to carry.
 function buildLevel(n) {
   const S = 21 + n * 2, L = { n, S, g: carve(S), items: [], mons: [], stairs: null, up: n > 1 ? { x: 1, y: 1 } : null, seen: new Uint8Array(S * S) };
   const dist = bfs(L, 1, 1);
@@ -686,11 +712,11 @@ function buildLevel(n) {
     const c = free(2); if (!c) continue;
     L.items.push({ x: c.x, y: c.y, it: makeItem(pick(FILLER)) });
   }
-  const addMon = (k, c) => { const hp = Math.round(MON[k].hp * hpScale(n) * skillMult()); L.mons.push({ k, ...MON[k], hp, maxHp: hp, x: c.x, y: c.y, nextMove: 0, nextAtk: 0, hurt: 0, ph: Math.random() * 6 }); };
-  for (const k in def.mons) for (let i = 0; i < Math.max(1, Math.round(def.mons[k] * skillMult())); i++) { const c = free(8); if (c) addMon(k, c); }
+  const addMon = (k, c) => { const hp = Math.round(MON[k].hp * hpScale(n) * skill().hp); L.mons.push({ k, ...MON[k], hp, maxHp: hp, x: c.x, y: c.y, nextMove: 0, nextAtk: 0, hurt: 0, ph: Math.random() * 6 }); };
+  for (const k in def.mons) for (let i = 0; i < Math.max(1, Math.round(def.mons[k] * skill().count)); i++) { const c = free(8); if (c) addMon(k, c); }
   if (def.boss) addMon(def.boss, { x: fx, y: fy });
   for (const [k, c] of showcase) { addMon(k, c); L.mons[L.mons.length - 1].dormant = true; }
-  for (const m of L.mons) if (m.k !== 'king' && RNG() < LOOT_CHANCE) m.carry = makeItem(pick(LOOT));
+  for (const m of L.mons) if (m.k !== 'king' && RNG() < skill().loot) m.carry = makeItem(pick(LOOT));
   return L;
 }
 // Questions about the current level: is this cell solid (outside the grid counts as wall), which
@@ -714,10 +740,11 @@ function newGame(seed, skill) {
   enterLevel(1);
   G.L.items.push({ x: 1, y: 1, it: makeItem('dagger') });
   logClear();
+  if (seed !== 0) countStart(skillName());   // the test maze isn't a real game
   msg('YOU DESCEND INTO THE CRYPTS OF VAEL.');
   msg('SOMEWHERE BELOW, THE HOLLOW KING GUARDS THE EMBER CROWN.');
   msg('TRY: PULL LEFT TORCH, USE LEFT, GET RIGHT DAGGER');
-  msg('MAZE SEED: ' + seed + '  SKILL: ' + SKILLS[G.skill] + '   (ENTER THIS SEED TO PLAY THE SAME MAZE)');
+  msg('MAZE SEED: ' + seed + '  SKILL: ' + skillName() + '   (ENTER THIS SEED TO PLAY THE SAME MAZE)');
   if (seed === 0) msg('TEST MAZE: ONE OF EVERY MONSTER SLEEPS ALONG THE PATH AHEAD. STRIKE ONE TO WAKE IT.');
 }
 // Moves you onto depth n (building it the first time), standing at the up-ladder, or at the down-ladder
@@ -1140,13 +1167,13 @@ const DEATH = {
   golem: 'TUMBLES DOWN WITH A CRASH!',
   king: 'COLLAPSES INTO EMPTY ROBES!',
 };
-// A monster dies: it is removed, you gain XP and 4 maximum health (up to 250), and it drops what it carried.
+// A monster dies: it is removed, you gain XP and some maximum health (up to 250), and it drops what it carried.
 // The Hollow King leaves the Ember Crown behind.
 function killMonster(m) {
   G.L.mons.splice(G.L.mons.indexOf(m), 1); SFX.kill(); G.kills++;
   msg('THE ' + m.name + ' ' + (DEATH[m.k] || 'FALLS AND IS GONE!'));
   gainXP(XP_PER_KILL[m.k] || 4);                     // after the death message, so a rank-up reads as its result
-  G.maxhp = Math.min(250, G.maxhp + 4);
+  G.maxhp = Math.min(250, G.maxhp + skill().gain);
   if (m.carry) { G.L.items.push({ x: m.x, y: m.y, it: m.carry }); msg('IT DROPS ' + aName(m.carry) + '!'); }
   if (m.k === 'king') {
     G.L.items.push({ x: m.x, y: m.y, it: makeItem('crown') });
@@ -1324,10 +1351,10 @@ function update(now) {
     if (G.light.rem <= 0) { msg('YOUR ' + G.light.name + ' GUTTERS OUT. DARKNESS.'); G.light = null; }
   }
   // regeneration
-  // resting (not hurt for 3s, standing still for 1.5s) restores 1 health every 1.2 seconds
+  // resting (not hurt for 3s, standing still for 1.5s) restores health, more slowly at higher skill
   if (now - G.lastHurt > 3000 && now - G.lastMove > 1500 && G.fatigue < 5 && G.hp < G.maxhp) {
     G.regen = (G.regen || 0) + dt;
-    if (G.regen >= 1200) { G.regen = 0; G.hp++; }
+    if (G.regen >= skill().regen) { G.regen = 0; G.hp++; }
   }
   checkFaint();
   // monsters
@@ -1385,7 +1412,7 @@ function monsterAttack(m) {
   G.strike = { t: now, rel, k: m.k, res: 'hit', dir: Math.random() < 0.5 ? 1 : -1 };
   if (Math.random() > m.hit) { G.strike.res = 'miss'; msg('THE ' + m.name + ' LUNGES' + where + ' AND MISSES.'); return; }
   if (Math.random() < evasion()) { G.strike.res = 'miss'; msg('YOU DEFTLY DODGE THE ' + m.name + where + '.'); return; }
-  let d = Math.max(1, Math.round(rnd(m.dmg[0], m.dmg[1]) * skillMult()));
+  let d = Math.max(1, Math.round(rnd(m.dmg[0], m.dmg[1]) * skill().dmg));
   const block = Math.max(...G.hands.map(it => it && it.type === 'shield' ? it.block : 0));
   if (block && rel === 0) { d = Math.max(1, Math.round(d * (1 - block))); G.strike.res = 'block'; }
   G.hp -= d; G.lastHurt = G.lastStruck = gameNow(); G.flash = G.lastHurt + 160; SFX.hurt();
@@ -2403,7 +2430,7 @@ cmd.addEventListener('keydown', e => {
       const txt = cmd.value.trim().toUpperCase();
       cmd.value = '';
       if (titleSeed !== null) {                                  // answering the skill prompt
-        const k = txt === '' ? 1 : SKILLS.findIndex(n => n.startsWith(txt));
+        const k = txt === '' ? 1 : SKILLS.findIndex(s => s.name.startsWith(txt));
         if (k >= 0) { const sd = titleSeed; titleSeed = null; newGame(sd, k); cmd.placeholder = ''; }
         return;
       }
